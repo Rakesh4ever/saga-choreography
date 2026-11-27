@@ -1,144 +1,364 @@
 # Movie Booking Saga (Choreography)
 
-A movie seat booking example built as three Spring Boot services. Services coordinate through Kafka events; the shared `movie-booking-commons` module contains the event and API DTO types.
+A movie seat booking microservice demo implementing the **Saga Choreography** pattern using three Spring Boot services communicating asynchronously over Apache Kafka, backed by MySQL, with shared DTOs and event contracts in `movie-booking-commons`.
 
-## See the booking flow
+## Architecture & Booking Flow
 
-The animation below shows how a booking request moves through the services. If payment fails, the seat inventory service releases the reserved seats.
+The animation below illustrates how a booking request flows across services. If payment fails (simulated when `amount > 2000`), `seat-inventory-service` compensates by releasing the locked seats and notifying `booking-service` to mark the booking as `FAILED`.
 
 ![Animated movie booking saga: Booking Service sends a booking event to Seat Inventory, which reserves seats and sends a reservation event to Payment; payment results return to Seat Inventory.](docs/images/booking-saga-flow.gif)
 
-## Services and technologies
+### Modules & Services
 
-| Component | Port | Implementation |
-| --- | ---: | --- |
-| `booking-service` | 9191 | Spring Boot 3.5.7, Java 21, Spring MVC, Spring Data JPA, MySQL, Spring Kafka, springdoc OpenAPI |
-| `seat-inventory-service` | 9292 | Spring Boot 3.5.7, Java 21, Spring MVC, Spring Data JPA, MySQL, Spring Kafka |
-| `payment-service` | 9393 | Spring Boot 3.5.7, Java 21, Spring Kafka; simulates payment processing (no payment database or external gateway) |
-| `movie-booking-commons` | — | Shared Java DTOs/events and Kafka topic/group constants, built with Maven |
+| Module | Port | Main Class | Responsibilities & Stack |
+| --- | ---: | --- | --- |
+| `movie-booking-commons` | — | — | Shared Java 21 DTOs, event records, and Kafka topic/group constants (`org.javatechie:movie-booking-commons:1.0-SNAPSHOT`) |
+| `booking-service` | `9191` | `com.kumar.ReservationServiceApplication` | Spring Boot 3.5.7, Java 21, Spring Web, Spring Data JPA, MySQL, Spring Kafka, springdoc OpenAPI. Persists bookings and initiates/finalizes the saga |
+| `seat-inventory-service` | `9292` | `com.kumar.SeatInventoryServiceApplication` | Spring Boot 3.5.7, Java 21, Spring Web, Spring Data JPA, MySQL, Spring Kafka. Locks seats, auto-seeds `data.sql`, and releases seats on payment failure |
+| `payment-service` | `9393` | `com.kumar.PaymentServiceApplication` | Spring Boot 3.5.7, Java 21, Spring Web, Spring Kafka. Simulated payment processor (no database required): `amount <= 2000` succeeds, `amount > 2000` fails |
 
-Infrastructure: MySQL on `localhost:3306` and Kafka on `localhost:9092`. Both Booking Service and Seat Inventory Service use the `saga_choreography` schema. Provide each service valid MySQL credentials with access to its configured schema.
+### Infrastructure & Kafka Topics
 
-## Run all services manually
+- **MySQL**: `localhost:3306`, schema `saga_choreography` (shared by `booking-service` and `seat-inventory-service`).
+- **Apache Kafka**: `localhost:9092`.
 
-Run these commands from the project directory containing `booking-service`, `seat-inventory-service`, `payment-service`, and `movie-booking-commons`.
+| Kafka Topic | Producer | Consumer(s) & Group ID | Auto-Created By |
+| --- | --- | --- | --- |
+| `movie-booking-events` | `booking-service` | `seat-inventory-service` (`seat-event-group`) | `booking-service` `KafkaConfig` (3 partitions) |
+| `seat-reserved-topic` | `seat-inventory-service` | `payment-service` (`payment-event-group`), `booking-service` (`movie-booking-group`) | `seat-inventory-service` `KafkaConfig` (3 partitions) |
+| `payment-events` | `payment-service` | `seat-inventory-service` (`seat-event-group`) | Kafka broker auto-topic creation on first publish |
 
-### 1. Install prerequisites
+---
 
-- JDK 21 (the Maven compiler targets Java 21)
-- Maven 3.9 or later
-- MySQL 8 or a compatible MySQL server
-- Apache Kafka
+## How to Start the Project (Step by Step)
 
-On macOS with Homebrew, install missing infrastructure and start it:
+Run all shell commands from the repository root directory containing `movie-booking-commons`, `booking-service`, `seat-inventory-service`, and `payment-service`.
+
+### Step 1: Verify Prerequisites
+
+Ensure the following tools are installed:
+
+- **JDK 21** (`java -version`)
+- **Apache Maven 3.9+** (`mvn -version`)
+- **MySQL 8+** (expected on `localhost:3306`)
+- **Apache Kafka** (expected on `localhost:9092`)
+
+On macOS with Homebrew, install MySQL and Kafka if needed:
 
 ```bash
 brew install mysql kafka
+```
+
+### Step 2: Start Infrastructure (MySQL & Kafka)
+
+Start MySQL and Kafka before starting any Spring Boot service.
+
+**macOS (Homebrew):**
+
+```bash
 brew services start mysql
 brew services start kafka
 ```
 
-For non-Homebrew installs, start MySQL and Kafka with the commands for your installation. The apps expect MySQL at `localhost:3306` and Kafka at `localhost:9092`.
+**Verify both are running and listening on their expected ports:**
 
-### 2. Create the MySQL schemas and application account
+```bash
+brew services list
+lsof -i :3306 -i :9092
+```
 
-Connect to MySQL as an administrator and run:
+> **Non-Homebrew / Linux / Manual installs:** Start MySQL (e.g., `sudo systemctl start mysql`) and Kafka (e.g., `kafka-server-start.sh config/kraft/server.properties`) using the commands for your environment, ensuring MySQL listens on `localhost:3306` and Kafka on `localhost:9092` with topic auto-creation enabled (enabled by default in Kafka).
+
+### Step 3: Prepare the MySQL Database & `.env` Configuration
+
+#### 3a. Create the database and application user (recommended)
+
+Connect to MySQL as an administrator (`mysql -u root -p`) and run:
 
 ```sql
 CREATE DATABASE IF NOT EXISTS saga_choreography;
 CREATE USER IF NOT EXISTS 'saga_app'@'localhost' IDENTIFIED BY 'saga_password';
 GRANT ALL PRIVILEGES ON saga_choreography.* TO 'saga_app'@'localhost';
+FLUSH PRIVILEGES;
 ```
 
-Both `booking-service` and `seat-inventory-service` use the `saga_choreography` database. Pass your working MySQL credentials as environment variables when launching both apps. Hibernate creates or updates their entity tables at startup.
+> If you connect as a user with `CREATE` privileges (such as `root`), including `?createDatabaseIfNotExist=true` in `SPRING_DATASOURCE_URL` will create `saga_choreography` automatically on startup.
 
-### 3. Build the shared module and services
+#### 3b. Create a `.env` (or `.env.dev`) file in the project root
 
-The services depend on the shared `movie-booking-commons` Maven artifact. Build and install it first:
+All three services are configured with `spring.config.import` to automatically load `.env` and `.env.<active-profile>` (defaulting to `dev`) from the project root. Because `.env*` files are gitignored, create `.env` in the project root with your local credentials:
+
+```properties
+# Active Spring profile (dev | test | prod)
+SPRING_PROFILES_ACTIVE=dev
+
+# MySQL configuration (used by booking-service & seat-inventory-service)
+SPRING_DATASOURCE_URL=jdbc:mysql://localhost:3306/saga_choreography?createDatabaseIfNotExist=true
+SPRING_DATASOURCE_USERNAME=saga_app
+SPRING_DATASOURCE_PASSWORD=saga_password
+
+# JPA / Hibernate settings (optional; these are the defaults)
+SPRING_JPA_SHOW_SQL=true
+SPRING_JPA_HIBERNATE_DDL_AUTO=update
+
+# Kafka broker
+SPRING_KAFKA_BOOTSTRAP_SERVERS=localhost:9092
+```
+
+> **Multiple environments:** You can create profile-specific files such as `.env.dev`, `.env.test`, and `.env.prod`, and switch profiles via `SPRING_PROFILES_ACTIVE=<profile>`. Environment variables passed directly on the command line override values from `.env`.
+
+### Step 4: Build the Shared Module and All Services
+
+Each module has its own `pom.xml`. You **must** install `movie-booking-commons` to your local Maven repository first so the three services can resolve it:
 
 ```bash
-mvn -f movie-booking-commons/pom.xml clean install -DskipTests
-mvn -f booking-service/pom.xml clean package -DskipTests
+mvn -f movie-booking-commons/pom.xml clean install
 mvn -f seat-inventory-service/pom.xml clean package -DskipTests
 mvn -f payment-service/pom.xml clean package -DskipTests
+mvn -f booking-service/pom.xml clean package -DskipTests
 ```
 
-### 4. Start each service in its own terminal
+### Step 5: Start Each Service in Recommended Order
 
-Start Booking Service:
+Open **three separate terminal windows** in the project root and start the services in the order below so downstream consumers and seeded seat inventory are ready before `booking-service` accepts requests.
+
+#### Terminal 1 — Start `seat-inventory-service` (port `9292`)
 
 ```bash
-SPRING_DATASOURCE_USERNAME=saga_app SPRING_DATASOURCE_PASSWORD=saga_password \
-  java -jar booking-service/target/booking-service-0.0.1-SNAPSHOT.jar
+java -jar seat-inventory-service/target/seat-inventory-service-0.0.1-SNAPSHOT.jar
 ```
 
-Start Seat Inventory Service:
+Wait until you see `Started SeatInventoryServiceApplication`. On startup, this service automatically:
+- Creates/updates the `seat_inventory` table via Hibernate (`ddl-auto: update`).
+- Seeds sample seats for `SHOW_101`, `SHOW_202`, and `SHOW_303` from [`seat-inventory-service/src/main/resources/data.sql`](seat-inventory-service/src/main/resources/data.sql) (idempotent via `WHERE NOT EXISTS`, safe across restarts).
+- Creates the `seat-reserved-topic` Kafka topic and subscribes to `movie-booking-events` and `payment-events`.
 
-```bash
-SPRING_DATASOURCE_USERNAME=saga_app SPRING_DATASOURCE_PASSWORD=saga_password \
-  java -jar seat-inventory-service/target/seat-inventory-service-0.0.1-SNAPSHOT.jar
-```
-
-Start Payment Service:
+#### Terminal 2 — Start `payment-service` (port `9393`)
 
 ```bash
 java -jar payment-service/target/payment-service-0.0.1-SNAPSHOT.jar
 ```
 
-Use your actual MySQL username and password in place of `saga_app` and `saga_password`. Wait for Booking and Seat Inventory to connect to MySQL and for each app to report that it started. Kafka creates the event topics when the apps publish, provided broker topic auto-creation is enabled. Booking API documentation is at `http://localhost:9191/swagger-ui/index.html`.
+Wait until you see `Started PaymentServiceApplication`. This service does not require MySQL; it connects to Kafka and subscribes to `seat-reserved-topic`.
 
-### 5. Load sample seats
-
-After Seat Inventory starts and Hibernate creates its table, load the sample rows once:
+#### Terminal 3 — Start `booking-service` (port `9191`)
 
 ```bash
-mysql -h127.0.0.1 -usaga_app -p saga_choreography < seat-inventory-service/src/main/resources/data.sql
+java -jar booking-service/target/booking-service-0.0.1-SNAPSHOT.jar
 ```
 
-Enter the same MySQL password when prompted. The SQL seeds seats for `SHOW_101`, `SHOW_202`, and `SHOW_303`.
+Wait until you see `Started ReservationServiceApplication`. It creates/updates the `Booking` tables via Hibernate, creates `movie-booking-events`, subscribes to `seat-reserved-topic`, and exposes Swagger UI at `http://localhost:9191/swagger-ui/index.html`.
 
-### 6. Submit a sample booking
+> **Alternative — Run without `.env` file or via Maven:**
+> You can pass environment variables inline instead of using `.env`, or run directly with Spring Boot Maven plugin:
+> ```bash
+> SPRING_DATASOURCE_URL="jdbc:mysql://localhost:3306/saga_choreography?createDatabaseIfNotExist=true" \
+> SPRING_DATASOURCE_USERNAME=saga_app \
+> SPRING_DATASOURCE_PASSWORD=saga_password \
+>   mvn -f seat-inventory-service/pom.xml spring-boot:run
+> ```
 
-The sample seat rows are for `SHOW_101`, including available seats `A1`, `A2`, and `A5`. Submit a request with available seat IDs and an amount under 2000 for the simulated successful payment path:
+### Step 6: Verify All Services Are Healthy
+
+Run these checks in a fourth terminal:
+
+```bash
+# 1. Check Payment Service health
+curl -s http://localhost:9393/payment-service/health
+
+# 2. Check Seat Inventory Service & verify sample seats were auto-seeded
+curl -s http://localhost:9292/seat-inventory-service/seats/show/SHOW_101
+
+# 3. Check Booking Service
+curl -s http://localhost:9191/booking-service/bookings
+```
+
+You can also open Booking Service Swagger UI in a browser:
+- `http://localhost:9191/swagger-ui/index.html`
+
+### Step 7: Test the End-to-End Saga Flow
+
+The auto-seeded seats for `SHOW_101` include available seats `A1`, `A2`, and `A5` (`A3` is `LOCKED` and `A4` is `RESERVED`).
+
+#### Scenario A: Successful Booking (`amount <= 2000`)
 
 ```bash
 curl -X POST http://localhost:9191/booking-service/bookSeat \
   -H 'Content-Type: application/json' \
-  -d '{"reservationId":"demo-1","showId":"SHOW_101","seatIds":["A1"],"userId":"user-1","timestamp":"2026-10-08T12:00:00Z","amount":1500}'
+  -d '{
+    "reservationId": "demo-1",
+    "showId": "SHOW_101",
+    "seatIds": ["A1"],
+    "userId": "user-1",
+    "timestamp": "2026-10-08T12:00:00Z",
+    "amount": 1500
+  }'
 ```
 
-The API responds with the booking record before the asynchronous saga finishes. The current mapper initially sets its status to `CONFIRMED`; a later seat or payment failure can change it to `FAILED`. Follow the logs of all services to observe the saga. Amounts above 2000 trigger the simulated payment failure and seat release path. Existing seed rows marked `LOCKED` or `RESERVED` cannot be selected as available.
+Expected flow in logs:
+1. `booking-service` saves the booking with a generated `bookingCode` (returned as `reservationId`), initial status `CONFIRMED`, and publishes `BookingCreatedEvent`.
+2. `seat-inventory-service` locks seat `A1` (`LOCKED`) and publishes `SeatReservedEvent(reserved=true)`.
+3. `payment-service` approves payment (`1500 <= 2000`) and publishes `BookingPaymentEvent(paymentCompleted=true)`.
+4. `seat-inventory-service` keeps seat `A1` locked.
 
-## How the choreography is implemented
+#### Scenario B: Payment Failure & Seat Compensation (`amount > 2000`)
 
-1. `booking-service` accepts `POST /booking-service/bookSeat`, persists a booking (initial status `CONFIRMED`), and publishes a `BookingCreatedEvent` to `movie-booking-events`.
-2. `seat-inventory-service` consumes that event, checks requested seats, marks available seats locked for the booking, and publishes a `SeatReservedEvent` to `seat-reserved-topic` with the result.
-3. `payment-service` consumes successful seat reservation events. It simulates success for amounts at or below 2000 and failure above 2000, publishing `BookingPaymentEvent` results on `payment-events`.
-4. `seat-inventory-service` consumes payment results. It keeps successfully paid seats locked or releases them after payment failure, then reports a failed reservation to `seat-reserved-topic`. `booking-service` consumes seat reservation results and marks the booking failed when seat reservation fails.
+```bash
+curl -X POST http://localhost:9191/booking-service/bookSeat \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "reservationId": "demo-2",
+    "showId": "SHOW_101",
+    "seatIds": ["A2"],
+    "userId": "user-2",
+    "timestamp": "2026-10-08T12:05:00Z",
+    "amount": 2500
+  }'
+```
 
-The event topics, consumer groups, event records, and booking request/response records are defined in `movie-booking-commons`. Event handling is asynchronous, so the HTTP response does not wait for the saga to finish. The booking's initial `CONFIRMED` status is written before the seat and payment checks finish; the booking listener marks it `FAILED` when it receives a failed seat reservation event.
+Expected flow in logs:
+1. `booking-service` saves the booking (initial status `CONFIRMED` before the async saga finishes) and publishes `BookingCreatedEvent`.
+2. `seat-inventory-service` locks seat `A2` and publishes `SeatReservedEvent(reserved=true)`.
+3. `payment-service` rejects payment (`2500 > 2000`) and publishes `BookingPaymentEvent(paymentCompleted=false)`.
+4. `seat-inventory-service` releases seat `A2` back to `AVAILABLE` and publishes `SeatReservedEvent(reserved=false)`.
+5. `booking-service` marks the booking status as `FAILED`.
 
-## Postman collection
+Verify the compensated state by querying the returned `reservationId` (booking code) and seat status:
 
-Import [`postman/saga-choreography.postman_collection.json`](postman/saga-choreography.postman_collection.json) into Postman. It contains success and payment failure examples against the booking endpoint. The seat inventory and payment services do not expose HTTP endpoints; the booking calls trigger their Kafka flows.
+```bash
+curl -s http://localhost:9191/booking-service/bookings/<bookingCode>
+curl -s http://localhost:9292/seat-inventory-service/seats/show/SHOW_101
+```
+
+---
+
+## REST Endpoints Reference
+
+| Service | Method | Endpoint | Description |
+| --- | --- | --- | --- |
+| `booking-service` (`:9191`) | `POST` | `/booking-service/bookSeat` | Create a booking and trigger the choreography saga |
+| `booking-service` (`:9191`) | `GET` | `/booking-service/bookings` | List all bookings |
+| `booking-service` (`:9191`) | `GET` | `/booking-service/bookings/{bookingCode}` | Fetch a single booking by booking code |
+| `seat-inventory-service` (`:9292`) | `GET` | `/seat-inventory-service/seats` | List all seats across all shows |
+| `seat-inventory-service` (`:9292`) | `GET` | `/seat-inventory-service/seats/show/{showId}` | List seats for a show (e.g., `SHOW_101`, `SHOW_202`, `SHOW_303`) |
+| `seat-inventory-service` (`:9292`) | `GET` | `/seat-inventory-service/seats/booking/{bookingId}` | List seats currently locked for a booking code |
+| `seat-inventory-service` (`:9292`) | `POST` | `/seat-inventory-service/seats/reserve` | Directly trigger seat reservation (`BookingCreatedEvent` body) |
+| `seat-inventory-service` (`:9292`) | `POST` | `/seat-inventory-service/seats/release/{bookingId}` | Directly release seats for a booking code |
+| `payment-service` (`:9393`) | `GET` | `/payment-service/health` | Service status and simulated payment limit (`2000`) |
+| `payment-service` (`:9393`) | `POST` | `/payment-service/process` | Directly trigger payment processing (`SeatReservedEvent` body) |
+
+---
 
 ## Run from IntelliJ IDEA
 
-Import each service POM (`booking-service/pom.xml`, `seat-inventory-service/pom.xml`, `payment-service/pom.xml`, and `movie-booking-commons/pom.xml`) as a Maven project and reload Maven projects. Create an **Application** run configuration for each service with a JDK 21 SDK, the matching module on the classpath, and these main classes:
+1. Import each module's `pom.xml` (`movie-booking-commons`, `booking-service`, `seat-inventory-service`, `payment-service`) as Maven projects and reload Maven.
+2. Run `mvn -f movie-booking-commons/pom.xml clean install` once (or run the Maven `install` lifecycle on `movie-booking-commons`).
+3. Ensure MySQL and Kafka are running (Step 2) and `.env` is present in the project root (Step 3).
+4. Create three **Application** run configurations using **JDK 21**:
+   - **Seat Inventory**: Main class `com.kumar.SeatInventoryServiceApplication`, working directory `<repo-root>/seat-inventory-service`
+   - **Payment**: Main class `com.kumar.PaymentServiceApplication`, working directory `<repo-root>/payment-service`
+   - **Booking**: Main class `com.kumar.ReservationServiceApplication`, working directory `<repo-root>/booking-service`
+5. Because `application.yml` imports `../.env`, the root `.env` file is picked up automatically. Alternatively, add `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, and `SPRING_DATASOURCE_PASSWORD` under **Environment variables** for Booking and Seat Inventory.
+6. Start them in order: **Seat Inventory** -> **Payment** -> **Booking**.
 
-| Service | Main class |
-| --- | --- |
-| Booking | `com.kumar.ReservationServiceApplication` |
-| Seat Inventory | `com.kumar.SeatInventoryServiceApplication` |
-| Payment | `com.kumar.PaymentServiceApplication` |
+---
 
-Set the working directory to the matching service folder. Add `SPRING_DATASOURCE_USERNAME=saga_app` and `SPRING_DATASOURCE_PASSWORD=saga_password` under **Environment variables** for Booking and Seat Inventory (replace with your actual credentials). Payment does not need database variables. Start MySQL and Kafka before running the configurations.
+## How to Stop the Project Gracefully
 
-## Stop services
+Stopping components in the **reverse order of startup** ensures no new bookings enter the pipeline while in-flight Kafka messages finish processing, consumer offsets are committed cleanly, and MySQL connection pools close without aborted transactions.
 
-Stop each Spring Boot process with `Ctrl+C`. If Kafka and MySQL were started with Homebrew, stop them with:
+### Step 1: Let In-Flight Sagas Complete
+
+Stop sending new HTTP requests to `booking-service` and wait a few seconds for any in-progress Kafka events in the service logs to finish processing.
+
+### Step 2: Stop the Spring Boot Services Gracefully (Reverse Order)
+
+Stop the services in this order:
+1. **`booking-service` (`9191`)** — stops accepting new booking requests first.
+2. **`payment-service` (`9393`)** — drains any in-flight payment events and leaves `payment-event-group`.
+3. **`seat-inventory-service` (`9292`)** — finishes any final seat lock/release database writes, commits Kafka offsets, and closes its HikariCP connection pool cleanly.
+
+Choose the method matching how you launched them:
+
+- **If running in foreground terminals:**
+  Press **`Ctrl+C`** (`SIGINT`) **once** in each terminal in the order above, and wait for the JVM to exit cleanly (you will see Tomcat shut down, Kafka listener containers stop, and HikariPool close). Avoid pressing `Ctrl+C` repeatedly.
+
+- **If running in IntelliJ IDEA:**
+  Click the **Stop** button (red square) **once** on each service tab in order (`Booking` -> `Payment` -> `Seat Inventory`). Avoid clicking the force-kill skull icon unless a process is hung.
+
+- **If running in the background (by PID / port):**
+  Send `SIGTERM` (`kill -15`) — **not** `kill -9` — so Spring Boot executes its shutdown hooks, stops Kafka consumers cleanly, and closes database connections:
+
+  ```bash
+  # 1. Stop booking-service (port 9191)
+  kill -15 $(lsof -ti :9191) 2>/dev/null || true
+
+  # Wait briefly for in-flight Kafka events to drain
+  sleep 3
+
+  # 2. Stop payment-service (port 9393)
+  kill -15 $(lsof -ti :9393) 2>/dev/null || true
+
+  # 3. Stop seat-inventory-service (port 9292)
+  kill -15 $(lsof -ti :9292) 2>/dev/null || true
+  ```
+
+### Step 3: Stop Apache Kafka
+
+Stop Kafka **only after** all three Spring Boot services have exited, so all consumer groups disconnect cleanly without rebalance errors:
+
+**macOS (Homebrew):**
 
 ```bash
 brew services stop kafka
+```
+
+**Manual Kafka installation:**
+
+```bash
+kafka-server-stop.sh
+# If running Kafka in legacy ZooKeeper mode, stop ZooKeeper after Kafka:
+# zookeeper-server-stop.sh
+```
+
+### Step 4: Stop MySQL
+
+Stop MySQL **after** `booking-service` and `seat-inventory-service` have stopped so all pending writes flush cleanly to disk:
+
+**macOS (Homebrew):**
+
+```bash
 brew services stop mysql
 ```
+
+**Linux (systemd):**
+
+```bash
+sudo systemctl stop mysql
+```
+
+### Step 5: Verify Clean Shutdown
+
+Confirm that no application or infrastructure processes remain bound to the project ports:
+
+```bash
+lsof -i :9191 -i :9292 -i :9393 -i :9092 -i :3306
+```
+
+If using Homebrew on macOS, also check service status:
+
+```bash
+brew services list
+```
+
+All project ports should return empty output and both `kafka` and `mysql` should show as `stopped`.
+
+### Optional: Reset Local Database State for a Fresh Run
+
+If you want to wipe test bookings and restore all sample seats to their initial seeded state before your next run (while MySQL is running and Spring Boot services are stopped):
+
+```bash
+mysql -h 127.0.0.1 -u saga_app -p -e "DROP DATABASE IF EXISTS saga_choreography; CREATE DATABASE saga_choreography;"
+```
+
+The next time `seat-inventory-service` and `booking-service` start, Hibernate will recreate the tables and `seat-inventory-service` will automatically re-seed `data.sql`.
