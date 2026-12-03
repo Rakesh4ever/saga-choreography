@@ -9,9 +9,9 @@ spring:
       - optional:file:saga-choreography/.env.${spring.profiles.active:dev}[.properties]
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
-    url: ${SPRING_DATASOURCE_URL}
-    username: ${SPRING_DATASOURCE_USERNAME}
-    password: ${SPRING_DATASOURCE_PASSWORD}
+    url: ${BOOKING_DATASOURCE_URL:${SPRING_DATASOURCE_URL}}
+    username: ${BOOKING_DATASOURCE_USERNAME:${SPRING_DATASOURCE_USERNAME}}
+    password: ${BOOKING_DATASOURCE_PASSWORD:${SPRING_DATASOURCE_PASSWORD}}
 
   jpa:
     show-sql: ${SPRING_JPA_SHOW_SQL:true}
@@ -19,9 +19,6 @@ spring:
       ddl-auto: ${SPRING_JPA_HIBERNATE_DDL_AUTO:update}
       naming:
         physical-strategy: org.hibernate.boot.model.naming.PhysicalNamingStrategyStandardImpl
-    properties:
-      hibernate:
-        dialect: org.hibernate.dialect.MySQLDialect
 
   kafka:
     bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}

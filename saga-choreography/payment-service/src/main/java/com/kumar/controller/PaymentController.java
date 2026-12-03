@@ -1,14 +1,17 @@
 package com.kumar.controller;
 
+import com.kumar.entity.PaymentTransaction;
 import com.kumar.events.SeatReservedEvent;
 import com.kumar.service.PaymentService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.Map;
 
 @RestController
@@ -28,6 +31,18 @@ public class PaymentController {
                 "status", "UP",
                 "simulatedPaymentLimit", 2000
         ));
+    }
+
+    @GetMapping("/payments")
+    public ResponseEntity<List<PaymentTransaction>> getAllPayments() {
+        return ResponseEntity.ok(paymentService.getAllPayments());
+    }
+
+    @GetMapping("/payments/{bookingId}")
+    public ResponseEntity<PaymentTransaction> getPaymentByBookingId(@PathVariable String bookingId) {
+        return paymentService.getPaymentByBookingId(bookingId)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.notFound().build());
     }
 
     @PostMapping("/process")
