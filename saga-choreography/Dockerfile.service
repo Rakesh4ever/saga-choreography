@@ -1,0 +1,19 @@
+# Multi-stage Java 21 build for Movie Booking Saga microservices
+FROM maven:3.9.9-eclipse-temurin-21-alpine AS builder
+ARG SERVICE_NAME
+WORKDIR /workspace
+
+COPY movie-booking-commons ./movie-booking-commons
+RUN mvn -f movie-booking-commons/pom.xml -B clean install -DskipTests
+
+COPY ${SERVICE_NAME} ./${SERVICE_NAME}
+RUN mvn -f ${SERVICE_NAME}/pom.xml -B clean package -DskipTests \
+    && cp ${SERVICE_NAME}/target/*.jar /workspace/app.jar
+
+FROM eclipse-temurin:21-jre-alpine
+RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+WORKDIR /app
+COPY --from=builder /workspace/app.jar /app/app.jar
+USER appuser
+ENV JAVA_OPTS="-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -XX:+ExitOnOutOfMemoryError"
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar"]

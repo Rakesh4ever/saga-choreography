@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: saga-prod
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: saga-app-ksa
+  namespace: saga-prod
+  annotations:
+    iam.gke.io/gcp-service-account: saga-app-gsa@project-248559b6-74c8-4ebd-820.iam.gserviceaccount.com

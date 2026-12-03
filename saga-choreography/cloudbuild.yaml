@@ -1,0 +1,49 @@
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'build-booking'
+    args:
+      - 'build'
+      - '-f'
+      - 'Dockerfile.service'
+      - '--build-arg'
+      - 'SERVICE_NAME=booking-service'
+      - '-t'
+      - 'asia-south1-docker.pkg.dev/$PROJECT_ID/saga-services/booking-service:$_TAG'
+      - '.'
+
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'build-seat-inventory'
+    waitFor: ['-']
+    args:
+      - 'build'
+      - '-f'
+      - 'Dockerfile.service'
+      - '--build-arg'
+      - 'SERVICE_NAME=seat-inventory-service'
+      - '-t'
+      - 'asia-south1-docker.pkg.dev/$PROJECT_ID/saga-services/seat-inventory-service:$_TAG'
+      - '.'
+
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'build-payment'
+    waitFor: ['-']
+    args:
+      - 'build'
+      - '-f'
+      - 'Dockerfile.service'
+      - '--build-arg'
+      - 'SERVICE_NAME=payment-service'
+      - '-t'
+      - 'asia-south1-docker.pkg.dev/$PROJECT_ID/saga-services/payment-service:$_TAG'
+      - '.'
+
+images:
+  - 'asia-south1-docker.pkg.dev/$PROJECT_ID/saga-services/booking-service:$_TAG'
+  - 'asia-south1-docker.pkg.dev/$PROJECT_ID/saga-services/seat-inventory-service:$_TAG'
+  - 'asia-south1-docker.pkg.dev/$PROJECT_ID/saga-services/payment-service:$_TAG'
+
+substitutions:
+  _TAG: 'v1.0.0'
+
+options:
+  machineType: 'E2_HIGHCPU_8'

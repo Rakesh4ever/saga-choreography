@@ -1,13 +1,14 @@
 package com.kumar.config;
 
-import com.kumar.common.KafkaConfigProperties;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
 
 import static com.kumar.common.KafkaConfigProperties.SEAT_RESERVED_TOPIC;
 
 @Configuration
+@Profile("!prod")
 public class KafkaConfig {
 
 

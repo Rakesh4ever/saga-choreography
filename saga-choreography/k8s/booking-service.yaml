@@ -1,0 +1,129 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: booking-service
+  namespace: saga-prod
+  labels:
+    app: booking-service
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: booking-service
+  template:
+    metadata:
+      labels:
+        app: booking-service
+    spec:
+      serviceAccountName: saga-app-ksa
+      terminationGracePeriodSeconds: 45
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: booking-service
+      containers:
+        - name: booking-service
+          image: asia-south1-docker.pkg.dev/project-248559b6-74c8-4ebd-820/saga-services/booking-service:v1.0.0
+          ports:
+            - name: http
+              containerPort: 9191
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: "prod"
+            - name: BOOKING_DATASOURCE_URL
+              value: "jdbc:mysql:///booking?cloudSqlInstance=project-248559b6-74c8-4ebd-820:asia-south1:saga-db-id&socketFactory=com.google.cloud.sql.mysql.SocketFactory&useSSL=false"
+            - name: SPRING_DATASOURCE_USERNAME
+              value: "saga_app_user"
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: saga-db-secret
+                  key: SPRING_DATASOURCE_PASSWORD
+            - name: SPRING_KAFKA_BOOTSTRAP_SERVERS
+              value: "bootstrap-z8vwj3kw8f4cty4.a48d5d2d.asia-south1.managedkafka.s.cloud.goog:9092"
+            - name: SPRING_JPA_SHOW_SQL
+              value: "false"
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "768Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 9191
+            failureThreshold: 30
+            periodSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 9191
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 9191
+            periodSeconds: 15
+            failureThreshold: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: booking-service
+  namespace: saga-prod
+  labels:
+    app: booking-service
+spec:
+  type: LoadBalancer
+  selector:
+    app: booking-service
+  ports:
+    - name: http
+      port: 80
+      targetPort: 9191
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: booking-service-hpa
+  namespace: saga-prod
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: booking-service
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 65
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: booking-service-pdb
+  namespace: saga-prod
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: booking-service

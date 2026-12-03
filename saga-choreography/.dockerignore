@@ -1,0 +1,12 @@
+.git
+.idea
+.vscode
+.env
+.env.*
+*.env
+docs/
+postman/
+**/target/
+.DS_Store
+MergeIntervals.Java
+k8s/
