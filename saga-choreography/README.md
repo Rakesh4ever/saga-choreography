@@ -2,6 +2,9 @@
 
 A movie seat booking microservice demo implementing the **Saga Choreography** pattern using three Spring Boot services communicating asynchronously over Apache Kafka, backed by MySQL, with shared DTOs and event contracts in `movie-booking-commons`.
 
+> **Deploying or Managing GCP Production?**
+> See **[README-PROD.md](README-PROD.md)** for the interactive "Head First" production architecture walkthrough GIF, full GCP (`asia-south1`) runbooks, Cloud SQL Studio queries, Observability setup, and graceful start/stop procedures.
+
 ## Architecture & Booking Flow
 
 The animation below illustrates how a booking request flows across services. If payment fails (simulated when `amount > 2000`), `seat-inventory-service` compensates by releasing the locked seats and notifying `booking-service` to mark the booking as `FAILED`.
