@@ -73,6 +73,11 @@ lsof -i :3306 -i :9092
 
 #### 3a. Create the database and application user (recommended)
 
+Connect via CLI
+
+You can now connect in the CLI:
+mysql -h 127.0.0.1 -u root -p
+## Enter your actual MySQL root password when prompted, then update SPRING_DATASOURCE_PASSWORD in both .env and .env.dev to match
 Connect to MySQL as an administrator (`mysql -u root -p`) and run:
 
 ```sql
